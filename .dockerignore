@@ -1,0 +1,6 @@
+# Keep these out of the Docker image
+
+node_modules
+dist
+.env
+.git
