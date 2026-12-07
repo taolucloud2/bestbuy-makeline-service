@@ -13,40 +13,32 @@ export function startConsumer(): void {
   );
 
   receiver.subscribe({
-    // Called automatically for every new message in the queue
+    // Called automatically for every new order in the queue
     processMessage: async (message: ServiceBusReceivedMessage) => {
-      const orderId = message.body?.id;
-      if (!orderId) {
+      const order = message.body;
+      if (!order?.id) {
         console.warn("Message has no order id, skipping");
         return;
       }
 
-      // Read the latest version of the order from Cosmos DB
-      const item = ordersContainer.item(orderId, orderId);
-      const { resource: order } = await item.read();
+      // The order enters Cosmos DB only here, already being processed
+      const doc = {
+        ...order,
+        status: "processing",
+        processingAt: new Date().toISOString(),
+      };
 
-      if (!order) {
-        console.warn(`Order ${orderId} not found in Cosmos DB, skipping`);
-        return;
+      try {
+        await ordersContainer.items.create(doc);
+        console.log(`Order ${order.id} saved as processing`);
+      } catch (err: any) {
+        // Idempotent: a duplicate message for an order that is already saved is ignored
+        if (err.code === 409) {
+          console.log(`Order ${order.id} already saved, skipping`);
+          return;
+        }
+        throw err; // any other error: Service Bus redelivers the message later
       }
-
-      // Idempotent: only a pending order moves to processing.
-      // A duplicate or late message for an order that already moved on is ignored.
-      if (order.status !== "pending") {
-        console.log(`Order ${orderId} is already ${order.status}, skipping`);
-        return;
-      }
-
-      order.status = "processing";
-      order.processingAt = new Date().toISOString();
-
-      // Optimistic concurrency: fails if someone changed the order since we read it.
-      // If it fails, the error makes Service Bus redeliver the message later.
-      await item.replace(order, {
-        accessCondition: { type: "IfMatch", condition: order._etag },
-      });
-
-      console.log(`Order ${orderId} moved to processing`);
       // When this function returns without an error, Service Bus deletes the message
     },
 
