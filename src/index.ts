@@ -47,6 +47,69 @@ app.get("/api/orders", async (req, res) => {
   }
 });
 
+// ---------- Sales summary for the manager ----------
+// Must be registered before /api/orders/:id, otherwise "summary" is treated as an id
+const SALES_PERIODS = [
+  { key: "day", label: "Last 24 hours", days: 1 },
+  { key: "week", label: "Last 7 days", days: 7 },
+  { key: "month", label: "Last 30 days", days: 30 },
+];
+
+async function aggregate(query: string, since: string): Promise<number> {
+  const { resources } = await ordersContainer.items
+    .query<number>({ query, parameters: [{ name: "@since", value: since }] })
+    .fetchAll();
+  return resources[0] ?? 0;
+}
+
+// Let Cosmos DB do the counting instead of loading every order
+async function summarize(days: number) {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const [orders, fulfilled, revenue] = await Promise.all([
+    aggregate(
+      "SELECT VALUE COUNT(1) FROM c WHERE c.createdAt >= @since",
+      since,
+    ),
+    aggregate(
+      "SELECT VALUE COUNT(1) FROM c WHERE c.createdAt >= @since AND c.status = 'fulfilled'",
+      since,
+    ),
+    aggregate(
+      "SELECT VALUE SUM(c.total) FROM c WHERE c.createdAt >= @since",
+      since,
+    ),
+  ]);
+
+  const roundedRevenue = Math.round(revenue * 100) / 100;
+  return {
+    since,
+    orders,
+    fulfilled,
+    revenue: roundedRevenue,
+    averageOrder:
+      orders > 0 ? Math.round((roundedRevenue / orders) * 100) / 100 : 0,
+  };
+}
+
+app.get("/api/orders/summary", async (_req, res) => {
+  try {
+    const results = await Promise.all(
+      SALES_PERIODS.map((p) => summarize(p.days)),
+    );
+    res.json({
+      generatedAt: new Date().toISOString(),
+      periods: SALES_PERIODS.map((p, i) => ({
+        key: p.key,
+        label: p.label,
+        ...results[i],
+      })),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to load sales summary" });
+  }
+});
+
 // ---------- Get one order ----------
 app.get("/api/orders/:id", async (req, res) => {
   try {
